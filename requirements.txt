@@ -1,0 +1,2 @@
+# Dependencia principal para GTK 4 en Python
+pygobject

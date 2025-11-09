@@ -1,0 +1,173 @@
+import gi
+import time
+import json
+import os
+import sys
+
+# 1. Configurar la versión de GTK
+try:
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk, GLib
+except ValueError as e:
+    print(f"Error al cargar GTK 4.0: {e}")
+    print("Asegúrate de tener GTK 4 y sus bindings de Python instalados.")
+    sys.exit(1)
+
+# Archivo donde se guardará el progreso (en el directorio personal del usuario)
+STATE_FILE = os.path.expanduser("~/.profit_counter_state.json")
+
+class ProfitCounterApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="com.rafaelcasalins.profitcounter", 
+                         flags=GLib.ApplicationFlags.FLAGS_NONE)
+        
+        # --- Variables de Estado ---
+        # Puedes cambiar estos valores por defecto
+        self.hourly_rate = 25.0  # Valor monetario por hora
+        self.monthly_goal = 4000.0 # Meta mensual
+        
+        self.total_seconds_worked = 0.0
+        self.is_running = False
+        self.timer_start_time = 0
+        self.timer_source = None
+        
+        self.load_state()
+
+    # --- 💾 Manejo de Persistencia ---
+
+    def load_state(self):
+        """Carga el progreso y la configuración guardada."""
+        try:
+            with open(STATE_FILE, 'r') as f:
+                data = json.load(f)
+                self.hourly_rate = data.get('hourly_rate', self.hourly_rate)
+                self.monthly_goal = data.get('monthly_goal', self.monthly_goal)
+                self.total_seconds_worked = data.get('total_seconds_worked', 0.0)
+                print(f"Estado cargado: {self.total_seconds_worked} segundos trabajados.")
+        except (FileNotFoundError, json.JSONDecodeError):
+            # Si el archivo no existe o está corrupto, usa los valores por defecto y lo guarda
+            self.save_state() 
+
+    def save_state(self):
+        """Guarda el progreso y la configuración actual."""
+        data = {
+            'hourly_rate': self.hourly_rate,
+            'monthly_goal': self.monthly_goal,
+            'total_seconds_worked': self.total_seconds_worked
+        }
+        with open(STATE_FILE, 'w') as f:
+            json.dump(data, f)
+
+    # --- ⚙️ Configuración de la Interfaz ---
+
+    def do_activate(self):
+        """Se llama cuando la aplicación se inicia y se activa."""
+        self.window = Gtk.ApplicationWindow(application=self, title="Profit Counter")
+        self.window.set_default_size(300, 250)
+
+        # Layout principal (vertical)
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
+        main_box.set_margin_top(20)
+        main_box.set_margin_bottom(20)
+        main_box.set_margin_start(20)
+        main_box.set_margin_end(20)
+        self.window.set_child(main_box)
+
+        # Etiquetas de Configuración
+        self.rate_label = Gtk.Label(label=f"**Tarifa por Hora:** ${self.hourly_rate:,.2f}", use_markup=True, halign=Gtk.Align.START)
+        self.goal_label = Gtk.Label(label=f"**Meta Mensual:** ${self.monthly_goal:,.2f}", use_markup=True, halign=Gtk.Align.START)
+        
+        # Etiquetas de Progreso
+        self.earned_label = Gtk.Label(label="", use_markup=True, halign=Gtk.Align.START)
+        self.remaining_label = Gtk.Label(label="", use_markup=True, halign=Gtk.Align.START)
+
+        # Botones
+        self.timer_button = Gtk.Button(label="▶️ INICIAR TEMPORIZADOR")
+        self.timer_button.connect("clicked", self.on_timer_button_clicked)
+        
+        reset_button = Gtk.Button(label="🔄 REINICIAR PROGRESO (FIN DE MES)")
+        reset_button.connect("clicked", self.on_reset_button_clicked)
+        
+        # Empaquetar widgets
+        main_box.append(self.rate_label)
+        main_box.append(self.goal_label)
+        main_box.append(Gtk.Separator())
+        main_box.append(self.earned_label)
+        main_box.append(self.remaining_label)
+        main_box.append(Gtk.Separator())
+        main_box.append(self.timer_button)
+        main_box.append(reset_button)
+
+        self.update_display() # Mostrar estado inicial
+        self.window.present()
+
+    # --- ⏱️ Lógica del Contador ---
+
+    def calculate_profit(self, seconds):
+        """Calcula la ganancia en base a los segundos trabajados."""
+        hours = seconds / 3600.0
+        return hours * self.hourly_rate
+
+    def on_timer_button_clicked(self, button):
+        """Maneja el inicio y la detención del temporizador."""
+        if not self.is_running:
+            # INICIAR
+            self.is_running = True
+            self.timer_start_time = time.time()
+            button.set_label("⏸️ DETENER TEMPORIZADOR")
+            # Inicia un hilo de GTK que llama a update_display cada segundo
+            self.timer_source = GLib.timeout_add_seconds(1, self.update_display)
+        else:
+            # DETENER
+            self.is_running = False
+            elapsed = time.time() - self.timer_start_time
+            self.total_seconds_worked += elapsed
+            button.set_label("▶️ REANUDAR TRABAJO")
+            
+            # Detiene el hilo de GTK
+            if self.timer_source:
+                GLib.source_remove(self.timer_source)
+                self.timer_source = None
+                
+            self.update_display()
+            self.save_state() # Guardar el progreso al detener
+
+    def update_display(self):
+        """Calcula el progreso actual y actualiza las etiquetas."""
+        current_seconds = self.total_seconds_worked
+        
+        # Si el temporizador está activo, añade el tiempo transcurrido en esta sesión
+        if self.is_running:
+            elapsed_current = time.time() - self.timer_start_time
+            current_seconds += elapsed_current
+        
+        current_profit = self.calculate_profit(current_seconds)
+        
+        # 1. Actualizar Ganado
+        self.earned_label.set_label(f"**💰 GANADO:** <span size='x-large'>${current_profit:,.2f}</span>")
+        
+        # 2. Actualizar Restante para la Meta
+        remaining = self.monthly_goal - current_profit
+        if remaining > 0:
+            self.remaining_label.set_label(f"**🎯 FALTA PARA LA META:** <span size='large'>${remaining:,.2f}</span>")
+        else:
+            self.remaining_label.set_label("<span foreground='green' weight='bold'>🎉 ¡META MENSUAL ALCANZADA!</span>")
+            
+        # Retorna True para que GLib siga llamando a esta función (si está corriendo)
+        return self.is_running
+
+    def on_reset_button_clicked(self, button):
+        """Resetea el contador de ganancias al inicio del mes."""
+        # Detener si está corriendo, para asegurar que el tiempo actual se añade y no se pierde
+        if self.is_running:
+            self.on_timer_button_clicked(self.timer_button)
+            
+        self.total_seconds_worked = 0.0
+        self.save_state()
+        self.update_display()
+        print("Progreso reseteado.")
+
+if __name__ == "__main__":
+    # La aplicación se ejecuta
+    app = ProfitCounterApp()
+    sys.exit(app.run(sys.argv))
