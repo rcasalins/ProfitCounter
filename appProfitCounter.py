@@ -7,7 +7,7 @@ import sys
 # 1. Configurar la versión de GTK
 try:
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk, GLib
+    from gi.repository import Gtk, GLib, Gio # <-- ¡AÑADIR Gio AQUÍ!
 except ValueError as e:
     print(f"Error al cargar GTK 4.0: {e}")
     print("Asegúrate de tener GTK 4 y sus bindings de Python instalados.")
@@ -19,7 +19,7 @@ STATE_FILE = os.path.expanduser("~/.profit_counter_state.json")
 class ProfitCounterApp(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="com.rafaelcasalins.profitcounter", 
-                         flags=GLib.ApplicationFlags.FLAGS_NONE)
+                         flags=Gio.ApplicationFlags.FLAGS_NONE) # ¡USAR GIO AQUÍ!
         
         # --- Variables de Estado ---
         # Puedes cambiar estos valores por defecto
@@ -34,6 +34,78 @@ class ProfitCounterApp(Gtk.Application):
         self.load_state()
 
     # --- 💾 Manejo de Persistencia ---
+
+# appProfitCounter.py (dentro de ProfitCounterApp)
+
+# ...
+    # --- ⚙️ Configuración de la Aplicación ---
+    
+    def on_config_button_clicked(self, button):
+        """Crea y muestra el diálogo para cambiar Tarifa y Meta."""
+        
+        # El diálogo hereda de Gtk.Dialog para tener botones de acción (OK/Cancelar)
+        dialog = Gtk.Dialog(
+            title="Configurar Ganancias", 
+            transient_for=self.window, 
+            modal=True
+        )
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Guardar", Gtk.ResponseType.OK)
+
+        # Contenedor principal del diálogo
+        content_area = dialog.get_content_area()
+        
+        grid = Gtk.Grid(row_spacing=10, column_spacing=10)
+        grid.set_margin_top(15)
+        grid.set_margin_bottom(15)
+        grid.set_margin_start(15)
+        grid.set_margin_end(15)
+        
+        content_area.append(grid)
+        
+        # 1. Entrada de Tarifa por Hora
+        grid.attach(Gtk.Label(label="Tarifa por Hora ($):", halign=Gtk.Align.START), 0, 0, 1, 1)
+        self.entry_rate = Gtk.Entry()
+        self.entry_rate.set_text(str(self.hourly_rate))
+        #self.entry_rate.set_input_hints(Gtk.InputHints.DIGITS)
+        grid.attach(self.entry_rate, 1, 0, 1, 1)
+
+        # 2. Entrada de Meta Mensual
+        grid.attach(Gtk.Label(label="Meta Mensual ($):", halign=Gtk.Align.START), 0, 1, 1, 1)
+        self.entry_goal = Gtk.Entry()
+        self.entry_goal.set_text(str(self.monthly_goal))
+        #self.entry_goal.set_input_hints(Gtk.InputHints.DIGITS)
+        grid.attach(self.entry_goal, 1, 1, 1, 1)
+
+        # Conectar la respuesta del diálogo
+        dialog.connect("response", self.on_config_dialog_response)
+        dialog.present()
+
+
+    def on_config_dialog_response(self, dialog, response_id):
+        """Maneja la respuesta del diálogo de configuración (Guardar o Cancelar)."""
+        if response_id == Gtk.ResponseType.OK:
+            try:
+                # Intentar convertir los textos a números flotantes
+                new_rate = float(self.entry_rate.get_text())
+                new_goal = float(self.entry_goal.get_text())
+                
+                # Actualizar las variables de la aplicación
+                self.hourly_rate = new_rate
+                self.monthly_goal = new_goal
+                
+                # Actualizar la pantalla y guardar el nuevo estado
+                self.update_display()
+                self.save_state()
+                
+            except ValueError:
+                # Manejar el caso donde el usuario introduce texto no numérico
+                print("Error: Los valores de tarifa y meta deben ser números válidos.")
+                # Opcional: mostrar un Gtk.AlertDialog para informar al usuario
+                pass
+
+        dialog.destroy()
+# ...
 
     def load_state(self):
         """Carga el progreso y la configuración guardada."""
@@ -87,6 +159,10 @@ class ProfitCounterApp(Gtk.Application):
         
         reset_button = Gtk.Button(label="🔄 REINICIAR PROGRESO (FIN DE MES)")
         reset_button.connect("clicked", self.on_reset_button_clicked)
+
+        # --- NUEVO: Botón para abrir la configuración ---
+        config_button = Gtk.Button(label="⚙️ CONFIGURAR TARIFA Y META")
+        config_button.connect("clicked", self.on_config_button_clicked)
         
         # Empaquetar widgets
         main_box.append(self.rate_label)
@@ -97,8 +173,9 @@ class ProfitCounterApp(Gtk.Application):
         main_box.append(Gtk.Separator())
         main_box.append(self.timer_button)
         main_box.append(reset_button)
-
-        self.update_display() # Mostrar estado inicial
+        main_box.append(config_button) # <-- AÑADIR NUEVO BOTÓN
+        
+        self.update_display()
         self.window.present()
 
     # --- ⏱️ Lógica del Contador ---
@@ -134,6 +211,12 @@ class ProfitCounterApp(Gtk.Application):
 
     def update_display(self):
         """Calcula el progreso actual y actualiza las etiquetas."""
+
+        # --- NUEVO: Actualizar la Configuración en la Vista Principal ---
+        self.rate_label.set_label(f"**Tarifa por Hora:** <span size='large'>${self.hourly_rate:,.2f}</span>")
+        self.goal_label.set_label(f"**Meta Mensual:** <span size='large'>${self.monthly_goal:,.2f}</span>")
+        # --- FIN NUEVO ---
+
         current_seconds = self.total_seconds_worked
         
         # Si el temporizador está activo, añade el tiempo transcurrido en esta sesión
