@@ -15,6 +15,7 @@ except ValueError as e:
 
 # Archivo donde se guardará el progreso (en el directorio personal del usuario)
 STATE_FILE = os.path.expanduser("~/.profit_counter_state.json")
+DAILY_FILE = os.path.expanduser("~/.profit_counter_daily.json") # <-- NUEVA LÍNEA
 
 class ProfitCounterApp(Gtk.Application):
     def __init__(self):
@@ -30,6 +31,10 @@ class ProfitCounterApp(Gtk.Application):
         self.is_running = False
         self.timer_start_time = 0
         self.timer_source = None
+
+        # --- NUEVO: Inicializar registros diarios ---
+        self.daily_records = {}
+        self.load_daily_state()
         
         self.load_state()
 
@@ -55,6 +60,12 @@ class ProfitCounterApp(Gtk.Application):
                 seconds_to_add = hours * 3600.0
                 
                 self.total_seconds_worked += seconds_to_add
+
+                # --- NUEVO: Guardar el tiempo manual en el día actual ---
+                today_str = time.strftime("%Y-%m-%d")
+                self.daily_records[today_str] = self.daily_records.get(today_str, 0.0) + seconds_to_add
+                self.save_daily_state()
+                # --------------------------------------------------------
                 
                 # Limpiar el campo de entrada después de añadir
                 self.manual_entry.set_text("") 
@@ -161,6 +172,19 @@ class ProfitCounterApp(Gtk.Application):
         with open(STATE_FILE, 'w') as f:
             json.dump(data, f)
 
+    def load_daily_state(self):
+        """Carga el registro de horas trabajadas por día."""
+        try:
+            with open(DAILY_FILE, 'r') as f:
+                self.daily_records = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            self.daily_records = {}
+
+    def save_daily_state(self):
+        """Guarda el registro de horas trabajadas por día."""
+        with open(DAILY_FILE, 'w') as f:
+            json.dump(self.daily_records, f)
+
     # --- ⚙️ Configuración de la Interfaz ---
 
     def do_activate(self):
@@ -183,6 +207,7 @@ class ProfitCounterApp(Gtk.Application):
         # Etiquetas de Progreso
         self.earned_label = Gtk.Label(label="", use_markup=True, halign=Gtk.Align.START)
         self.remaining_label = Gtk.Label(label="", use_markup=True, halign=Gtk.Align.START)
+        self.today_time_label = Gtk.Label(label="", use_markup=True, halign=Gtk.Align.START) # <-- NUEVO
 
         # Botones
         self.timer_button = Gtk.Button(label="▶️ INICIAR TEMPORIZADOR")
@@ -224,6 +249,7 @@ class ProfitCounterApp(Gtk.Application):
         main_box.append(Gtk.Separator())
         main_box.append(self.earned_label)
         main_box.append(self.remaining_label)
+        main_box.append(self.today_time_label) # <-- AÑADIR NUEVA ETIQUETA
         main_box.append(Gtk.Separator())
         main_box.append(self.timer_button)
         main_box.append(reset_button)
@@ -253,6 +279,13 @@ class ProfitCounterApp(Gtk.Application):
             self.is_running = False
             elapsed = time.time() - self.timer_start_time
             self.total_seconds_worked += elapsed
+
+            # --- NUEVO: Guardar el tiempo en el día actual ---
+            today_str = time.strftime("%Y-%m-%d")
+            self.daily_records[today_str] = self.daily_records.get(today_str, 0.0) + elapsed
+            self.save_daily_state()
+            # -------------------------------------------------
+
             button.set_label("▶️ REANUDAR TRABAJO")
             
             # Detiene el hilo de GTK
@@ -290,6 +323,26 @@ class ProfitCounterApp(Gtk.Application):
         else:
             self.remaining_label.set_label("<span foreground='green' weight='bold'>🎉 ¡META MENSUAL ALCANZADA!</span>")
             
+        # Retorna True para que GLib siga llamando a esta función (si está corriendo)
+
+
+        # --- NUEVO: Calcular y formatear el tiempo de hoy ---
+        today_str = time.strftime("%Y-%m-%d")
+        today_seconds = self.daily_records.get(today_str, 0.0)
+        
+        # Si el temporizador está corriendo, le sumamos el tiempo actual de esta sesión
+        if self.is_running:
+            elapsed_current = time.time() - self.timer_start_time
+            today_seconds += elapsed_current
+            
+        # Formatear a Horas:Minutos:Segundos
+        h = int(today_seconds // 3600)
+        m = int((today_seconds % 3600) // 60)
+        s = int(today_seconds % 60)
+        
+        self.today_time_label.set_label(f"<b>⏱️ TIEMPO DE HOY:</b> <span size='large'>{h:02d}:{m:02d}:{s:02d}</span>")
+        # ----------------------------------------------------
+
         # Retorna True para que GLib siga llamando a esta función (si está corriendo)
         return self.is_running
 
