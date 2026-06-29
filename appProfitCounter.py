@@ -3,6 +3,7 @@ import time
 import json
 import os
 import sys
+from gi.repository import Gtk, GLib, Gio, Gdk
 
 # 1. Configurar la versión de GTK
 try:
@@ -48,39 +49,50 @@ class ProfitCounterApp(Gtk.Application):
     # --- ➕ Lógica de Entrada Manual ---
 
     def on_add_hours_clicked(self, button):
-        """Toma el valor de las horas manuales, lo añade al total y actualiza."""
-        
+        """Toma el valor, calcula la ventana hacia atrás, valida solapamientos y actualiza."""
         hours_text = self.manual_entry.get_text()
         
         try:
             hours = float(hours_text)
             
             if hours > 0:
-                # Convertir horas a segundos (1 hora = 3600 segundos)
                 seconds_to_add = hours * 3600.0
                 
-                self.total_seconds_worked += seconds_to_add
-
-                # --- NUEVO: Guardar el tiempo manual en el día actual ---
+                # --- NUEVA LÓGICA DE TIEMPO ---
+                end_time = time.time()
+                start_time = end_time - seconds_to_add
                 today_str = time.strftime("%Y-%m-%d")
-                self.daily_records[today_str] = self.daily_records.get(today_str, 0.0) + seconds_to_add
+                
+                self._ensure_daily_dict(today_str)
+                
+                # Validar si este tiempo choca con algo que ya trabajaste hoy
+                if self._check_overlap(start_time, end_time, today_str):
+                    self._show_error_in_entry()
+                    return # Detener la función aquí, no guardar nada
+                # ------------------------------
+
+                # Si no hay solapamiento, proceder con normalidad
+                self.total_seconds_worked += seconds_to_add
+                self.daily_records[today_str]["total"] += seconds_to_add
+                
+                # Guardar ahora con las estampas de inicio y fin exactas
+                self.daily_records[today_str]["sessions"].append({
+                    "type": "manual",
+                    "start": start_time,
+                    "end": end_time
+                })
                 self.save_daily_state()
-                # --------------------------------------------------------
                 
-                # Limpiar el campo de entrada después de añadir
                 self.manual_entry.set_text("") 
-                
-                # Actualizar la pantalla y guardar el nuevo estado
                 self.update_display()
                 self.save_state()
                 
             else:
-                # Mostrar un error si el número es negativo o cero
-                print("Error: Ingrese un número positivo de horas.")
+                self._show_error_in_entry()
                 
         except ValueError:
-            # Manejar el caso donde el usuario no introduce un número válido
-            print("Error: La entrada debe ser un número válido (ej: 2 o 0.5).")
+            # Si introducen texto vacío o letras, mostrar el error visual
+            self._show_error_in_entry()
     
     def on_config_button_clicked(self, button):
         """Crea y muestra el diálogo para cambiar Tarifa y Meta."""
@@ -187,10 +199,102 @@ class ProfitCounterApp(Gtk.Application):
 
     # --- ⚙️ Configuración de la Interfaz ---
 
+    def load_css(self):
+        """Carga y aplica la hoja de estilos CSS con tu paleta de colores."""
+        css_provider = Gtk.CssProvider()
+        css = """
+        /* Fondo principal de la ventana (third-color) */
+        window {
+            background: #fcfefe; 
+        }
+        
+        /* Cajas de texto / Entradas (second-color) */
+        entry {
+            background: #eaf6f6;
+            color: #333333;
+            border-radius: 8px;
+            border: 1px solid #66bfbf;
+            padding: 5px;
+        }
+
+        /* Botones principales de acción (Añadir / Temporizador) */
+        button.action-btn {
+            background: #eaf6f6;       /* Fondo claro para contraste */
+            color: #f76b8a;            /* <-- El color que solicitaste para el texto */
+            font-weight: bold;
+            border-radius: 10px;
+            padding: 10px;
+            border: 2px solid #66bfbf; /* Borde turquesa para mantener la estética */
+        }
+        button.action-btn:hover {
+            background: #d4ecec;
+        }
+
+        /* Botón de peligro / Reinicio */
+        button.danger-btn {
+            background: #eaf6f6;       /* Fondo claro */
+            color: #f76b8a;            /* <-- El color que solicitaste para el texto */
+            font-weight: bold;
+            border-radius: 10px;
+            padding: 10px;
+            border: 2px solid #f76b8a; /* Borde a juego con el texto */
+        }
+        button.danger-btn:hover {
+            background: #fcd5df;       /* Un tono rosa muy claro al pasar el mouse */
+        }
+
+        /* Botón secundario / Configuración */
+        button.config-btn {
+            background: #eaf6f6;
+            color: #333333;            /* Este lo dejamos oscuro para diferenciarlo */
+            font-weight: bold;
+            border-radius: 10px;
+            padding: 10px;
+            border: 1px solid #66bfbf;
+        }
+        button.config-btn:hover {
+            background: #d4ecec;
+        }
+
+        /* Botón desplegable */
+        button.expander-btn {
+            background: transparent;
+            color: #f76b8a;
+            font-size: 20px;
+            border: none;
+            padding: 0px 5px;
+            box-shadow: none;
+        }
+        button.expander-btn:hover {
+            color: #e05c7a;
+            background: #eaf6f6;
+            border-radius: 5px;
+        }
+
+        /* Clase temporal para indicar error en la entrada */
+        entry.error-entry {
+            color: #f76b8a;
+            font-weight: bold;
+            border: 2px solid #f76b8a;
+        }
+        """
+        # Cargar el CSS
+        css_provider.load_from_data(css.encode('utf-8'))
+        
+        # Aplicarlo a la pantalla por defecto
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            css_provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
     def do_activate(self):
         """Se llama cuando la aplicación se inicia y se activa."""
         self.window = Gtk.ApplicationWindow(application=self, title="Profit Counter")
-        self.window.set_default_size(300, 250)
+        self.window.set_default_size(450, 250)
+
+        # --- NUEVO: Cargar los estilos CSS ---
+        self.load_css()
 
         # Layout principal (vertical)
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
@@ -212,13 +316,16 @@ class ProfitCounterApp(Gtk.Application):
         # Botones
         self.timer_button = Gtk.Button(label="▶️ INICIAR TEMPORIZADOR")
         self.timer_button.connect("clicked", self.on_timer_button_clicked)
+        self.timer_button.add_css_class("action-btn") # <-- NUEVO
         
         reset_button = Gtk.Button(label="🔄 REINICIAR PROGRESO (FIN DE MES)")
         reset_button.connect("clicked", self.on_reset_button_clicked)
+        reset_button.add_css_class("danger-btn") # <-- NUEVO
 
         # --- NUEVO: Botón para abrir la configuración ---
         config_button = Gtk.Button(label="⚙️ CONFIGURAR TARIFA Y META")
         config_button.connect("clicked", self.on_config_button_clicked)
+        config_button.add_css_class("config-btn") # <-- NUEVO
 
         # --- NUEVO: Controles de Entrada Manual ---
         
@@ -238,6 +345,7 @@ class ProfitCounterApp(Gtk.Application):
         # Botón
         add_button = Gtk.Button(label="➕ AÑADIR HORAS")
         add_button.connect("clicked", self.on_add_hours_clicked)
+        add_button.add_css_class("action-btn") # <-- NUEVO
         manual_box.append(add_button)
         
         # Empaquetar el nuevo bloque en la caja principal
@@ -248,7 +356,21 @@ class ProfitCounterApp(Gtk.Application):
         main_box.append(self.goal_label)
         main_box.append(Gtk.Separator())
         main_box.append(self.earned_label)
-        main_box.append(self.remaining_label)
+        # --- NUEVO: Caja horizontal para "Falta para la meta" y el botón desplegable ---
+        remaining_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        
+        # Hacemos que la etiqueta ocupe todo el espacio disponible empujando el botón a la derecha
+        self.remaining_label.set_hexpand(True) 
+        remaining_box.append(self.remaining_label)
+        
+        self.expander_button = Gtk.Button(label="▶")
+        self.expander_button.add_css_class("expander-btn")
+        # Conectamos el botón a una función que crearemos en el futuro
+        # self.expander_button.connect("clicked", self.on_expander_clicked) 
+        remaining_box.append(self.expander_button)
+        
+        main_box.append(remaining_box)
+        # ------------------------------------------------------------------------------
         main_box.append(self.today_time_label) # <-- AÑADIR NUEVA ETIQUETA
         main_box.append(Gtk.Separator())
         main_box.append(self.timer_button)
@@ -265,6 +387,48 @@ class ProfitCounterApp(Gtk.Application):
         hours = seconds / 3600.0
         return hours * self.hourly_rate
 
+    def _ensure_daily_dict(self, date_str):
+        """Asegura que la fecha actual tenga la nueva estructura de diccionario, migrando datos viejos si es necesario."""
+        if date_str not in self.daily_records:
+            self.daily_records[date_str] = {"total": 0.0, "sessions": []}
+        # Migración por si hay datos viejos guardados como un simple número flotante
+        elif isinstance(self.daily_records[date_str], float):
+            old_total = self.daily_records[date_str]
+            self.daily_records[date_str] = {"total": old_total, "sessions": []}
+
+    def _check_overlap(self, start_time, end_time, today_str):
+        """Verifica si el nuevo bloque de tiempo choca con alguno ya registrado o con el temporizador activo."""
+        # 1. Revisar con sesiones guardadas en el día
+        if today_str in self.daily_records and "sessions" in self.daily_records[today_str]:
+            for session in self.daily_records[today_str]["sessions"]:
+                if "start" in session and "end" in session:
+                    # Fórmula para detectar solapamiento entre dos intervalos
+                    if max(start_time, session["start"]) < min(end_time, session["end"]):
+                        return True
+        
+        # 2. Revisar si el temporizador actual está corriendo en ese lapso
+        if self.is_running:
+            if max(start_time, self.timer_start_time) < min(end_time, time.time()):
+                return True
+                
+        return False
+
+    def _show_error_in_entry(self):
+        """Muestra la palabra ERROR en rojo por 1 segundo."""
+        self.manual_entry.set_text("ERROR")
+        self.manual_entry.add_css_class("error-entry")
+        # GLib llama a la función reset después de 1000 milisegundos (1 segundo)
+        GLib.timeout_add(1000, self._reset_manual_entry)
+
+    def _reset_manual_entry(self):
+        """Restaura la entrada a su estado normal."""
+        # Solo lo borra si sigue diciendo ERROR (por si el usuario ya empezó a escribir otra cosa)
+        if self.manual_entry.get_text() == "ERROR":
+            self.manual_entry.set_text("")
+        self.manual_entry.remove_css_class("error-entry")
+        # Retornar False le dice a GLib que no repita el timeout
+        return False
+
     def on_timer_button_clicked(self, button):
         """Maneja el inicio y la detención del temporizador."""
         if not self.is_running:
@@ -272,29 +436,36 @@ class ProfitCounterApp(Gtk.Application):
             self.is_running = True
             self.timer_start_time = time.time()
             button.set_label("⏸️ DETENER TEMPORIZADOR")
-            # Inicia un hilo de GTK que llama a update_display cada segundo
             self.timer_source = GLib.timeout_add_seconds(1, self.update_display)
         else:
             # DETENER
             self.is_running = False
-            elapsed = time.time() - self.timer_start_time
+            end_time = time.time()
+            elapsed = end_time - self.timer_start_time
             self.total_seconds_worked += elapsed
 
-            # --- NUEVO: Guardar el tiempo en el día actual ---
+            # --- NUEVO: Guardar las estampas de tiempo (timestamps) exactas ---
             today_str = time.strftime("%Y-%m-%d")
-            self.daily_records[today_str] = self.daily_records.get(today_str, 0.0) + elapsed
+            self._ensure_daily_dict(today_str)
+            self.daily_records[today_str]["total"] += elapsed
+            
+            # Guardamos exactamente cuándo empezaste y cuándo terminaste
+            self.daily_records[today_str]["sessions"].append({
+                "type": "timer",
+                "start": self.timer_start_time,
+                "end": end_time
+            })
             self.save_daily_state()
-            # -------------------------------------------------
+            # ------------------------------------------------------------------
 
             button.set_label("▶️ REANUDAR TRABAJO")
             
-            # Detiene el hilo de GTK
             if self.timer_source:
                 GLib.source_remove(self.timer_source)
                 self.timer_source = None
                 
             self.update_display()
-            self.save_state() # Guardar el progreso al detener
+            self.save_state()
 
     def update_display(self):
         """Calcula el progreso actual y actualiza las etiquetas."""
@@ -328,7 +499,15 @@ class ProfitCounterApp(Gtk.Application):
 
         # --- NUEVO: Calcular y formatear el tiempo de hoy ---
         today_str = time.strftime("%Y-%m-%d")
-        today_seconds = self.daily_records.get(today_str, 0.0)
+
+        # Leemos usando la nueva estructura
+        if today_str in self.daily_records and isinstance(self.daily_records[today_str], dict):
+            today_seconds = self.daily_records[today_str].get("total", 0.0)
+        else:
+            # Por si acaso es un dato viejo sin migrar
+            today_seconds = self.daily_records.get(today_str, 0.0) if isinstance(self.daily_records.get(today_str, 0.0), float) else 0.0
+
+        #today_seconds = self.daily_records.get(today_str, 0.0)
         
         # Si el temporizador está corriendo, le sumamos el tiempo actual de esta sesión
         if self.is_running:
