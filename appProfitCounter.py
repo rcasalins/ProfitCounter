@@ -1,18 +1,20 @@
-import gi
 import time
 import json
 import os
 import sys
-from gi.repository import Gtk, GLib, Gio, Gdk
+import datetime # <-- NUEVA LÍNEA
 
-# 1. Configurar la versión de GTK
+import gi
+# 1. Configurar la versión de GTK ANTES de importar los componentes
 try:
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk, GLib, Gio # <-- ¡AÑADIR Gio AQUÍ!
 except ValueError as e:
     print(f"Error al cargar GTK 4.0: {e}")
     print("Asegúrate de tener GTK 4 y sus bindings de Python instalados.")
     sys.exit(1)
+
+# AHORA SÍ, importamos los módulos correctamente
+from gi.repository import Gtk, GLib, Gio, Gdk
 
 # Archivo donde se guardará el progreso (en el directorio personal del usuario)
 STATE_FILE = os.path.expanduser("~/.profit_counter_state.json")
@@ -32,6 +34,9 @@ class ProfitCounterApp(Gtk.Application):
         self.is_running = False
         self.timer_start_time = 0
         self.timer_source = None
+
+        # --- NUEVO: Control de vista de la gráfica de barras ---
+        self.history_mode = 7 # Empezamos en vista de 7 días
 
         # --- NUEVO: Inicializar registros diarios ---
         self.daily_records = {}
@@ -293,16 +298,15 @@ class ProfitCounterApp(Gtk.Application):
         self.window = Gtk.ApplicationWindow(application=self, title="Profit Counter")
         self.window.set_default_size(450, 250)
 
-        # --- NUEVO: Cargar los estilos CSS ---
         self.load_css()
 
-        # Layout principal (vertical)
+        # Layout principal (Vertical)
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
         main_box.set_margin_top(20)
         main_box.set_margin_bottom(20)
         main_box.set_margin_start(20)
         main_box.set_margin_end(20)
-        self.window.set_child(main_box)
+        self.window.set_child(main_box) # <-- main_box vuelve a ser el principal
 
         # Etiquetas de Configuración
         self.rate_label = Gtk.Label(label=f"<b>Tarifa por Hora:</b> ${self.hourly_rate:,.2f}", use_markup=True, halign=Gtk.Align.START)
@@ -365,11 +369,64 @@ class ProfitCounterApp(Gtk.Application):
         
         self.expander_button = Gtk.Button(label="▶")
         self.expander_button.add_css_class("expander-btn")
-        # Conectamos el botón a una función que crearemos en el futuro
-        # self.expander_button.connect("clicked", self.on_expander_clicked) 
+        self.expander_button.connect("clicked", self.on_expander_clicked) 
         remaining_box.append(self.expander_button)
         
         main_box.append(remaining_box)
+
+        # --- NUEVO: Crear el Popover (Burbuja flotante) ---
+        # ¡ESTAS LÍNEAS SON LAS QUE FALTABAN!
+        self.analytics_popover = Gtk.Popover()
+        self.analytics_popover.set_parent(self.expander_button) # Se ancla al botón ▶
+        self.analytics_popover.set_position(Gtk.PositionType.RIGHT) # Aparece a la derecha
+        self.analytics_popover.set_autohide(True) # Se cierra si haces clic fuera de él
+        self.analytics_popover.connect("closed", self.on_popover_closed)
+
+        # Contenedor interno del Popover
+        self.analytics_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
+        self.analytics_box.set_margin_top(20)
+        self.analytics_box.set_margin_bottom(20)
+        self.analytics_box.set_margin_start(20)
+        self.analytics_box.set_margin_end(20)
+        self.analytics_box.set_size_request(400, 420) # <-- ¡AUMENTAMOS EL ALTO A 420!
+
+        # El título de la primera gráfica
+        chart_title = Gtk.Label(label="<b>Hábitos de trabajo (último día)</b>", use_markup=True, halign=Gtk.Align.START)
+        self.analytics_box.append(chart_title)
+
+        # 1. Área de dibujo: Mapa de Calor (24h)
+        self.chart_area = Gtk.DrawingArea()
+        self.chart_area.set_size_request(-1, 60)
+        self.chart_area.set_draw_func(self.draw_chart)
+        self.analytics_box.append(self.chart_area)
+
+        self.analytics_box.append(Gtk.Separator()) # Separador visual
+
+        # --- NUEVO: Cabecera de la gráfica de barras ---
+        bar_header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        
+        bar_title = Gtk.Label(label="<b>Horas Trabajadas</b>", use_markup=True, halign=Gtk.Align.START)
+        bar_title.set_hexpand(True) # Empuja el botón a la derecha
+        bar_header_box.append(bar_title)
+
+        self.toggle_history_btn = Gtk.Button(label="Ver Mes (30 días)")
+        self.toggle_history_btn.add_css_class("config-btn") # Reutilizamos este estilo claro
+        self.toggle_history_btn.connect("clicked", self.on_toggle_history_clicked)
+        bar_header_box.append(self.toggle_history_btn)
+        
+        self.analytics_box.append(bar_header_box)
+
+        # 2. Área de dibujo: Gráfica de Barras (7 o 30 días)
+        self.bar_chart_area = Gtk.DrawingArea()
+        self.bar_chart_area.set_size_request(-1, 140) # 140 píxeles de alto
+        self.bar_chart_area.set_draw_func(self.draw_bar_chart)
+        self.analytics_box.append(self.bar_chart_area)
+        # -----------------------------------------------
+
+        # Insertar la caja dentro del Popover
+        self.analytics_popover.set_child(self.analytics_box)
+        # --------------------------------------------------
+        # --------------------------------------------------
         # ------------------------------------------------------------------------------
         main_box.append(self.today_time_label) # <-- AÑADIR NUEVA ETIQUETA
         main_box.append(Gtk.Separator())
@@ -535,6 +592,204 @@ class ProfitCounterApp(Gtk.Application):
         self.save_state()
         self.update_display()
         print("Progreso reseteado.")
+
+    def on_popover_closed(self, popover):
+        """Se llama automáticamente si el popover se cierra."""
+        self.expander_button.set_label("▶")
+
+    def on_expander_clicked(self, button):
+        """Muestra u oculta la burbuja de gráficas."""
+        if self.analytics_popover.get_visible():
+            self.analytics_popover.popdown() # Ocultar
+        else:
+            self.analytics_popover.popup()   # Mostrar
+            self.expander_button.set_label("◀")
+            self.chart_area.queue_draw()
+
+    def draw_chart(self, area, cr, width, height, *args):
+        """Función geométrica de cairo con el argumento *args para seguridad."""
+        
+        # Ajustamos la posición (Y=5) y la altura para dejar 25px libres abajo para el texto
+        bar_y = 5
+        bar_h = height - 25 
+        
+        # 1. Fondo de la barra de 24 horas (Gris muy claro)
+        cr.set_source_rgba(0.9, 0.9, 0.9, 1.0) 
+        cr.rectangle(0, bar_y, width, bar_h)
+        cr.fill()
+        
+        total_seconds_day = 86400.0
+        
+        def timestamp_to_x(timestamp):
+            """Convierte un timestamp absoluto a una posición X (00:00 a 23:59)."""
+            t = time.localtime(timestamp)
+            secs_since_midnight = (t.tm_hour * 3600) + (t.tm_min * 60) + t.tm_sec
+            return (secs_since_midnight / total_seconds_day) * width
+
+        today_str = time.strftime("%Y-%m-%d")
+        now = time.time()
+        thirty_days_ago = now - (30 * 24 * 3600)
+
+        # 2. MAPA DE CALOR: Últimos 30 días (Color #f76b8a con opacidad de 5%)
+        cr.set_source_rgba(247/255, 107/255, 138/255, 0.05)
+        
+        for date_str, data in self.daily_records.items():
+            if date_str == today_str:
+                continue 
+            
+            if isinstance(data, dict) and "sessions" in data:
+                for session in data["sessions"]:
+                    if "start" in session and "end" in session:
+                        if session["start"] >= thirty_days_ago:
+                            x_start = timestamp_to_x(session["start"])
+                            x_end = timestamp_to_x(session["end"])
+                            block_width = max(1.0, x_end - x_start)
+                            
+                            cr.rectangle(x_start, bar_y, block_width, bar_h)
+                            cr.fill()
+
+        # 3. DÍA ACTUAL: Color #66bfbf con opacidad de 80%
+        cr.set_source_rgba(102/255, 191/255, 191/255, 0.8) 
+        
+        if today_str in self.daily_records and isinstance(self.daily_records[today_str], dict) and "sessions" in self.daily_records[today_str]:
+            for session in self.daily_records[today_str]["sessions"]:
+                if "start" in session and "end" in session:
+                    x_start = timestamp_to_x(session["start"])
+                    x_end = timestamp_to_x(session["end"])
+                    block_width = max(1.0, x_end - x_start)
+                    
+                    cr.rectangle(x_start, bar_y, block_width, bar_h)
+                    cr.fill()
+                    
+        # 4. TEMPORIZADOR ACTIVO: Bloque en tiempo real
+        if self.is_running:
+            x_start = timestamp_to_x(self.timer_start_time)
+            x_end = timestamp_to_x(now)
+            block_width = max(1.0, x_end - x_start)
+            
+            cr.rectangle(x_start, bar_y, block_width, bar_h)
+            cr.fill()
+
+        # 5. EJES Y ETIQUETAS: Marcas de tiempo cada 3 horas
+        cr.set_source_rgba(0.5, 0.5, 0.5, 1.0) # Gris oscuro para el texto
+        cr.set_font_size(10)
+        
+        # Bucle de 0 a 23, saltando de 3 en 3
+        for hour in range(0, 24, 3):
+            x_pos = (hour / 24.0) * width
+            label = f"{hour:02d}:00"
+            
+            # Dibujar la pequeña línea vertical (tick)
+            cr.move_to(x_pos, bar_y + bar_h)
+            cr.line_to(x_pos, bar_y + bar_h + 5)
+            cr.stroke()
+            
+            # Ajustar la posición X para que el texto quede centrado bajo la línea
+            # y asegurarnos de que el "00:00" no se corte por el borde izquierdo
+            if hour == 0:
+                text_x = x_pos
+            else:
+                extents = cr.text_extents(label)
+                text_x = x_pos - (extents.width / 2)
+                
+            cr.move_to(text_x, bar_y + bar_h + 16)
+            cr.show_text(label)
+
+    def on_toggle_history_clicked(self, button):
+        """Alterna entre la vista de 7 días y 30 días."""
+        if self.history_mode == 7:
+            self.history_mode = 30
+            button.set_label("Ver Semana (7 días)")
+        else:
+            self.history_mode = 7
+            button.set_label("Ver Mes (30 días)")
+            
+        # Forzar a que la gráfica de barras se vuelva a dibujar
+        self.bar_chart_area.queue_draw()
+
+    def draw_bar_chart(self, area, cr, width, height, *args):
+        """Dibuja la gráfica de barras dinámica de 7 o 30 días."""
+        margin_bottom = 25
+        margin_top = 10
+        chart_h = height - margin_bottom - margin_top
+
+        now = datetime.datetime.now()
+        dates = []
+        hours_data = []
+
+        # Recopilar los datos de los últimos N días, yendo desde el más antiguo hasta hoy
+        for i in range(self.history_mode - 1, -1, -1):
+            d = now - datetime.timedelta(days=i)
+            date_str = d.strftime("%Y-%m-%d")
+            # Formato "29 Jun". Fedora traducirá el mes automáticamente si tu sistema está en español.
+            display_str = d.strftime("%d %b") 
+            dates.append(display_str)
+
+            # Extraer las horas de ese día
+            secs = 0.0
+            if date_str in self.daily_records and isinstance(self.daily_records[date_str], dict):
+                secs = self.daily_records[date_str].get("total", 0.0)
+            
+            # Si el día en el bucle es HOY (i == 0) y el temporizador está activo, sumar el tiempo actual
+            if i == 0 and self.is_running:
+                secs += (time.time() - self.timer_start_time)
+
+            hours_data.append(secs / 3600.0)
+
+        # Encontrar el valor máximo para escalar la altura de las barras. 
+        # Ponemos un mínimo de 6 horas para que días de poco trabajo no llenen toda la pantalla.
+        max_h = max(hours_data) if hours_data else 0
+        if max_h < 6.0: 
+            max_h = 6.0
+
+        # Dibujar línea base del Eje X
+        cr.set_source_rgba(0.8, 0.8, 0.8, 1.0)
+        cr.set_line_width(1.0)
+        cr.move_to(0, margin_top + chart_h)
+        cr.line_to(width, margin_top + chart_h)
+        cr.stroke()
+
+        num_bars = self.history_mode
+        # Si son 7 días el espacio entre barras es de 8px, si son 30 días, el espacio es de 2px
+        bar_spacing = 8 if num_bars == 7 else 2
+        available_width_per_bar = width / num_bars
+        bar_w = available_width_per_bar - bar_spacing
+
+        # Dibujar cada barra y su etiqueta
+        for i in range(num_bars):
+            h_val = hours_data[i]
+            bar_h_px = (h_val / max_h) * chart_h
+
+            x = i * available_width_per_bar + (bar_spacing / 2)
+            y = margin_top + chart_h - bar_h_px
+
+            # Si es la última barra (HOY), usar tu color #f76b8a, sino usar #66bfbf
+            if i == num_bars - 1:
+                cr.set_source_rgba(247/255, 107/255, 138/255, 0.9)
+            else:
+                cr.set_source_rgba(102/255, 191/255, 191/255, 0.8)
+
+            cr.rectangle(x, y, bar_w, bar_h_px)
+            cr.fill()
+
+            # Lógica para las etiquetas del Eje X
+            draw_label = False
+            if num_bars == 7:
+                draw_label = True # Mostrar todos los días en vista semanal
+            else:
+                # Mostrar el primer día, el último, y cada 5 días intermedios en vista mensual
+                if i % 5 == 0 or i == num_bars - 1:
+                    draw_label = True
+
+            if draw_label:
+                cr.set_source_rgba(0.5, 0.5, 0.5, 1.0)
+                cr.set_font_size(10)
+                label = dates[i]
+                extents = cr.text_extents(label)
+                # Centrar el texto debajo de la barra
+                text_x = x + (bar_w / 2) - (extents.width / 2)
+                cr.move_to(text_x, margin_top + chart_h + 16)
+                cr.show_text(label)
 
 if __name__ == "__main__":
     # La aplicación se ejecuta
