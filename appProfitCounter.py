@@ -177,8 +177,8 @@ class ProfitCounterApp(Gtk.Application):
         self.window.set_child(main_box)
 
         # Etiquetas de Configuración
-        self.rate_label = Gtk.Label(label=f"**Tarifa por Hora:** ${self.hourly_rate:,.2f}", use_markup=True, halign=Gtk.Align.START)
-        self.goal_label = Gtk.Label(label=f"**Meta Mensual:** ${self.monthly_goal:,.2f}", use_markup=True, halign=Gtk.Align.START)
+        self.rate_label = Gtk.Label(label=f"<b>Tarifa por Hora:</b> ${self.hourly_rate:,.2f}", use_markup=True, halign=Gtk.Align.START)
+        self.goal_label = Gtk.Label(label=f"<b>Meta Mensual:</b> ${self.monthly_goal:,.2f}", use_markup=True, halign=Gtk.Align.START)
         
         # Etiquetas de Progreso
         self.earned_label = Gtk.Label(label="", use_markup=True, halign=Gtk.Align.START)
@@ -267,8 +267,8 @@ class ProfitCounterApp(Gtk.Application):
         """Calcula el progreso actual y actualiza las etiquetas."""
 
         # --- NUEVO: Actualizar la Configuración en la Vista Principal ---
-        self.rate_label.set_label(f"**Tarifa por Hora:** <span size='large'>${self.hourly_rate:,.2f}</span>")
-        self.goal_label.set_label(f"**Meta Mensual:** <span size='large'>${self.monthly_goal:,.2f}</span>")
+        self.rate_label.set_label(f"<b>Tarifa por Hora:</b> <span size='large'>${self.hourly_rate:,.2f}</span>")
+        self.goal_label.set_label(f"<b>Meta Mensual:</b> <span size='large'>${self.monthly_goal:,.2f}</span>")
         # --- FIN NUEVO ---
 
         current_seconds = self.total_seconds_worked
@@ -281,12 +281,12 @@ class ProfitCounterApp(Gtk.Application):
         current_profit = self.calculate_profit(current_seconds)
         
         # 1. Actualizar Ganado
-        self.earned_label.set_label(f"**💰 GANADO:** <span size='x-large'>${current_profit:,.2f}</span>")
+        self.earned_label.set_label(f"<b>💰 GANADO:</b> <span size='x-large'>${current_profit:,.2f}</span>")
         
         # 2. Actualizar Restante para la Meta
         remaining = self.monthly_goal - current_profit
         if remaining > 0:
-            self.remaining_label.set_label(f"**🎯 FALTA PARA LA META:** <span size='large'>${remaining:,.2f}</span>")
+            self.remaining_label.set_label(f"<b>🎯 FALTA PARA LA META:</b> <span size='large'>${remaining:,.2f}</span>")
         else:
             self.remaining_label.set_label("<span foreground='green' weight='bold'>🎉 ¡META MENSUAL ALCANZADA!</span>")
             
