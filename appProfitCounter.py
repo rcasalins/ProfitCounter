@@ -18,7 +18,7 @@ STATE_FILE = os.path.expanduser("~/.profit_counter_state.json")
 
 class ProfitCounterApp(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id="com.rafaelcasalins.profitcounter", 
+        super().__init__(application_id="com.rafaelcasalins.Profitcounter", 
                          flags=Gio.ApplicationFlags.FLAGS_NONE) # ¡USAR GIO AQUÍ!
         
         # --- Variables de Estado ---
@@ -39,6 +39,37 @@ class ProfitCounterApp(Gtk.Application):
 
 # ...
     # --- ⚙️ Configuración de la Aplicación ---
+
+    # --- ➕ Lógica de Entrada Manual ---
+
+    def on_add_hours_clicked(self, button):
+        """Toma el valor de las horas manuales, lo añade al total y actualiza."""
+        
+        hours_text = self.manual_entry.get_text()
+        
+        try:
+            hours = float(hours_text)
+            
+            if hours > 0:
+                # Convertir horas a segundos (1 hora = 3600 segundos)
+                seconds_to_add = hours * 3600.0
+                
+                self.total_seconds_worked += seconds_to_add
+                
+                # Limpiar el campo de entrada después de añadir
+                self.manual_entry.set_text("") 
+                
+                # Actualizar la pantalla y guardar el nuevo estado
+                self.update_display()
+                self.save_state()
+                
+            else:
+                # Mostrar un error si el número es negativo o cero
+                print("Error: Ingrese un número positivo de horas.")
+                
+        except ValueError:
+            # Manejar el caso donde el usuario no introduce un número válido
+            print("Error: La entrada debe ser un número válido (ej: 2 o 0.5).")
     
     def on_config_button_clicked(self, button):
         """Crea y muestra el diálogo para cambiar Tarifa y Meta."""
@@ -163,6 +194,29 @@ class ProfitCounterApp(Gtk.Application):
         # --- NUEVO: Botón para abrir la configuración ---
         config_button = Gtk.Button(label="⚙️ CONFIGURAR TARIFA Y META")
         config_button.connect("clicked", self.on_config_button_clicked)
+
+        # --- NUEVO: Controles de Entrada Manual ---
+        
+        # Caja horizontal para la entrada manual
+        manual_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        
+        # Etiqueta
+        manual_label = Gtk.Label(label="Horas Manuales:")
+        manual_box.append(manual_label)
+        
+        # Campo de entrada (será una variable de instancia para acceder a su texto)
+        self.manual_entry = Gtk.Entry()
+        self.manual_entry.set_placeholder_text("Ej: 2.5 (horas)")
+        self.manual_entry.set_hexpand(True) # Hace que el campo se expanda para llenar el espacio
+        manual_box.append(self.manual_entry)
+        
+        # Botón
+        add_button = Gtk.Button(label="➕ AÑADIR HORAS")
+        add_button.connect("clicked", self.on_add_hours_clicked)
+        manual_box.append(add_button)
+        
+        # Empaquetar el nuevo bloque en la caja principal
+        main_box.append(manual_box)
         
         # Empaquetar widgets
         main_box.append(self.rate_label)
