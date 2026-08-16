@@ -35,6 +35,10 @@ class ProfitCounterApp(Gtk.Application):
         self.timer_start_time = 0
         self.timer_source = None
 
+
+        self.history_mode = 7 # Empezamos en vista de 7 días
+        self.bar_positions = []  # <-- NUEVO: guarda (x, ancho, horas, fecha) de cada barra dibujada
+
         # --- NUEVO: Control de vista de la gráfica de barras ---
         self.history_mode = 7 # Empezamos en vista de 7 días
 
@@ -420,6 +424,8 @@ class ProfitCounterApp(Gtk.Application):
         self.bar_chart_area = Gtk.DrawingArea()
         self.bar_chart_area.set_size_request(-1, 140) # 140 píxeles de alto
         self.bar_chart_area.set_draw_func(self.draw_bar_chart)
+        self.bar_chart_area.set_has_tooltip(True)  # <-- NUEVO
+        self.bar_chart_area.connect("query-tooltip", self.on_bar_chart_tooltip)  # <-- NUEVO
         self.analytics_box.append(self.bar_chart_area)
         # -----------------------------------------------
 
@@ -583,15 +589,37 @@ class ProfitCounterApp(Gtk.Application):
         return self.is_running
 
     def on_reset_button_clicked(self, button):
-        """Resetea el contador de ganancias al inicio del mes."""
-        # Detener si está corriendo, para asegurar que el tiempo actual se añade y no se pierde
-        if self.is_running:
-            self.on_timer_button_clicked(self.timer_button)
-            
-        self.total_seconds_worked = 0.0
-        self.save_state()
-        self.update_display()
-        print("Progreso reseteado.")
+        """Muestra un diálogo de confirmación antes de resetear el progreso."""
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("¿Reiniciar progreso del mes?")
+        dialog.set_detail(
+            "Esta acción pondrá en $0.00 tus ganancias acumuladas. "
+            "No se puede deshacer.\n\n"
+            "(Tu historial diario para las gráficas no se verá afectado)."
+        )
+        dialog.set_buttons(["Cancelar", "Sí, reiniciar"])
+        dialog.set_cancel_button(0)   # Botón "Cancelar" = índice 0
+        dialog.set_default_button(0)  # Enter por defecto = Cancelar (más seguro)
+
+        dialog.choose(self.window, None, self.on_reset_confirmation_response)
+
+    def on_reset_confirmation_response(self, dialog, result):
+        """Se ejecuta cuando el usuario responde al diálogo de confirmación."""
+        try:
+            button_index = dialog.choose_finish(result)
+        except GLib.Error:
+            # El usuario cerró el diálogo con Esc o la X, sin elegir botón
+            return
+
+        if button_index == 1:  # "Sí, reiniciar"
+            # Detener si está corriendo, para asegurar que el tiempo actual se añade y no se pierde
+            if self.is_running:
+                self.on_timer_button_clicked(self.timer_button)
+
+            self.total_seconds_worked = 0.0
+            self.save_state()
+            self.update_display()
+            print("Progreso reseteado.")
 
     def on_popover_closed(self, popover):
         """Se llama automáticamente si el popover se cierra."""
@@ -755,6 +783,14 @@ class ProfitCounterApp(Gtk.Application):
         available_width_per_bar = width / num_bars
         bar_w = available_width_per_bar - bar_spacing
 
+        num_bars = self.history_mode
+        # Si son 7 días el espacio entre barras es de 8px, si son 30 días, el espacio es de 2px
+        bar_spacing = 8 if num_bars == 7 else 2
+        available_width_per_bar = width / num_bars
+        bar_w = available_width_per_bar - bar_spacing
+
+        self.bar_positions = []  # <-- NUEVO: limpiar antes de recalcular
+
         # Dibujar cada barra y su etiqueta
         for i in range(num_bars):
             h_val = hours_data[i]
@@ -771,6 +807,15 @@ class ProfitCounterApp(Gtk.Application):
 
             cr.rectangle(x, y, bar_w, bar_h_px)
             cr.fill()
+
+            # --- NUEVO: Guardar la posición y el valor de esta barra para el tooltip ---
+            self.bar_positions.append({
+                "x_start": x,
+                "x_end": x + bar_w,
+                "hours": h_val,
+                "date": dates[i]
+            })
+            # ----------------------------------------------------------------------------
 
             # Lógica para las etiquetas del Eje X
             draw_label = False
@@ -790,6 +835,17 @@ class ProfitCounterApp(Gtk.Application):
                 text_x = x + (bar_w / 2) - (extents.width / 2)
                 cr.move_to(text_x, margin_top + chart_h + 16)
                 cr.show_text(label)
+
+    def on_bar_chart_tooltip(self, widget, x, y, keyboard_mode, tooltip):
+        """Determina si el cursor está sobre alguna barra y muestra sus horas."""
+        for bar in self.bar_positions:
+            if bar["x_start"] <= x <= bar["x_end"]:
+                h = bar["hours"]
+                horas = int(h)
+                minutos = int((h - horas) * 60)
+                tooltip.set_text(f"{bar['date']}: {horas}h {minutos:02d}m")
+                return True  # Sí, mostrar el tooltip
+        return False  # El cursor no está sobre ninguna barra, no mostrar nada
 
 if __name__ == "__main__":
     # La aplicación se ejecuta
