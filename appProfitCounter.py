@@ -62,8 +62,13 @@ class ProfitCounterApp(Gtk.Application):
         hours_text = self.manual_entry.get_text()
         
         try:
-            hours = float(hours_text)
-            
+            hours = float(hours_text.replace(",", "."))
+
+            if hours < 0:
+                # Número negativo: quitar trabajo de las últimas |N| horas
+                self._request_remove_hours(-hours * 3600.0)
+                return
+
             if hours > 0:
                 seconds_to_add = hours * 3600.0
                 
@@ -102,7 +107,157 @@ class ProfitCounterApp(Gtk.Application):
         except ValueError:
             # Si introducen texto vacío o letras, mostrar el error visual
             self._show_error_in_entry()
-    
+
+    # --- ➖ Lógica para QUITAR horas (números negativos) ---
+
+    def _iter_sessions(self):
+        """Recorre todas las sesiones con inicio y fin de todos los días: (fecha, sesión)."""
+        for date_str, data in self.daily_records.items():
+            if isinstance(data, dict):
+                for session in data.get("sessions", []):
+                    if "start" in session and "end" in session:
+                        yield date_str, session
+
+    def _plan_removal(self, seconds, include_running=True):
+        """Calcula qué trabajo se quitaría, sin modificar nada.
+
+        La ventana son los `seconds` anteriores al FINAL del último trabajo registrado
+        (no a la hora actual). Ej: sesiones 8-10 y 14-16, con -3 -> ventana 13-16,
+        se quita 14-16; con -1 -> ventana 15-16, se quita 15-16.
+        Devuelve (inicio_ventana, fin_ventana, tramos_a_quitar, segundos_a_quitar) o None.
+        """
+        intervals = [(s["start"], s["end"]) for _, s in self._iter_sessions()]
+        if include_running and self.is_running:
+            intervals.append((self.timer_start_time, time.time()))
+        if not intervals:
+            return None
+
+        window_end = max(end for _, end in intervals)
+        window_start = window_end - seconds
+
+        cuts = []
+        for start, end in intervals:
+            lo, hi = max(start, window_start), min(end, window_end)
+            if hi > lo:
+                cuts.append((lo, hi))
+        cuts.sort()
+        removed = sum(hi - lo for lo, hi in cuts)
+        if removed <= 0:
+            return None
+        return window_start, window_end, cuts, removed
+
+    def _apply_removal(self, window_start, window_end):
+        """Recorta/elimina las sesiones dentro de la ventana y ajusta los totales."""
+        eps = 0.5  # medio segundo: evita dejar sesiones "fantasma" de 0 s
+        removed_total = 0.0
+
+        for date_str, data in self.daily_records.items():
+            if not isinstance(data, dict) or "sessions" not in data:
+                continue
+
+            new_sessions = []
+            removed_day = 0.0
+            for session in data["sessions"]:
+                if "start" not in session or "end" not in session:
+                    new_sessions.append(session)
+                    continue
+
+                start, end = session["start"], session["end"]
+                lo, hi = max(start, window_start), min(end, window_end)
+                if hi <= lo:
+                    new_sessions.append(session)  # No toca la ventana: se conserva
+                    continue
+
+                removed_day += hi - lo
+                # Conservar la parte anterior a la ventana (ej: 13-15 de una sesión 13-16)
+                if start < lo - eps:
+                    new_sessions.append({**session, "end": lo})
+                # Conservar la parte posterior (solo pasa si hay sesiones superpuestas)
+                if end > hi + eps:
+                    new_sessions.append({**session, "start": hi})
+
+            if removed_day > 0:
+                data["sessions"] = new_sessions
+                data["total"] = max(0.0, data.get("total", 0.0) - removed_day)
+                removed_total += removed_day
+
+        self.total_seconds_worked = max(0.0, self.total_seconds_worked - removed_total)
+        return removed_total
+
+    @staticmethod
+    def _fmt_duration(seconds):
+        h = int(seconds // 3600)
+        m = int(round((seconds % 3600) / 60))
+        if m == 60:
+            h, m = h + 1, 0
+        return f"{h}h {m:02d}m"
+
+    @staticmethod
+    def _fmt_clock(timestamp):
+        """HH:MM si es de hoy; si es de otro día, incluye la fecha."""
+        if time.strftime("%Y-%m-%d", time.localtime(timestamp)) == time.strftime("%Y-%m-%d"):
+            return time.strftime("%H:%M", time.localtime(timestamp))
+        return time.strftime("%d %b %H:%M", time.localtime(timestamp))
+
+    def _request_remove_hours(self, seconds):
+        """Muestra qué se va a quitar y pide confirmación."""
+        plan = self._plan_removal(seconds)
+        if plan is None:
+            self._show_error_in_entry()  # No hay trabajo registrado que quitar
+            return
+
+        window_start, window_end, cuts, removed = plan
+        tramos = "\n".join(f"  • {self._fmt_clock(lo)} – {self._fmt_clock(hi)}" for lo, hi in cuts)
+        detail = (
+            f"Se eliminará este trabajo:\n{tramos}\n\n"
+            f"Equivale a ${self.calculate_profit(removed):,.2f}.\n"
+            f"(Ventana revisada: {self._fmt_clock(window_start)} – {self._fmt_clock(window_end)})"
+        )
+        if self.is_running:
+            detail += "\n\nEl temporizador se detendrá antes de quitar el tiempo."
+
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"¿Quitar {self._fmt_duration(removed)} de trabajo?")
+        dialog.set_detail(detail)
+        dialog.set_buttons(["Cancelar", "Sí, quitar"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)  # Enter = Cancelar (más seguro)
+        dialog.choose(self.window, None,
+                      lambda d, result: self._on_remove_confirmation(d, result, seconds))
+
+    def _on_remove_confirmation(self, dialog, result, seconds):
+        try:
+            button_index = dialog.choose_finish(result)
+        except GLib.Error:
+            return  # Cerrado con Esc o la X
+        if button_index != 1:
+            return
+
+        # Si el temporizador corre, detenerlo primero para que su sesión quede guardada
+        if self.is_running:
+            self.on_timer_button_clicked(self.timer_button)
+
+        plan = self._plan_removal(seconds, include_running=False)
+        if plan is None:
+            return
+        window_start, window_end, _, _ = plan
+        removed = self._apply_removal(window_start, window_end)
+        print(f"Quitados {removed:.0f} s de trabajo.")
+
+        self.save_daily_state()
+        self.save_state()
+        self.manual_entry.set_text("")
+        self.update_display()
+        self.chart_area.queue_draw()
+        self.bar_chart_area.queue_draw()
+
+    def on_manual_entry_changed(self, entry):
+        """Cambia el botón a 'QUITAR HORAS' cuando el número es negativo."""
+        if entry.get_text().strip().startswith("-"):
+            self.add_button.set_label("➖ QUITAR HORAS")
+        else:
+            self.add_button.set_label("➕ AÑADIR HORAS")
+
     def on_config_button_clicked(self, button):
         """Crea y muestra el diálogo para cambiar Tarifa y Meta."""
         
@@ -346,15 +501,16 @@ class ProfitCounterApp(Gtk.Application):
         
         # Campo de entrada (será una variable de instancia para acceder a su texto)
         self.manual_entry = Gtk.Entry()
-        self.manual_entry.set_placeholder_text("Ej: 2.5 (horas)")
+        self.manual_entry.set_placeholder_text("Ej: 2.5 o -1 (horas)")
         self.manual_entry.set_hexpand(True) # Hace que el campo se expanda para llenar el espacio
         manual_box.append(self.manual_entry)
-        
+
         # Botón
-        add_button = Gtk.Button(label="➕ AÑADIR HORAS")
-        add_button.connect("clicked", self.on_add_hours_clicked)
-        add_button.add_css_class("action-btn") # <-- NUEVO
-        manual_box.append(add_button)
+        self.add_button = Gtk.Button(label="➕ AÑADIR HORAS")
+        self.add_button.connect("clicked", self.on_add_hours_clicked)
+        self.add_button.add_css_class("action-btn") # <-- NUEVO
+        manual_box.append(self.add_button)
+        self.manual_entry.connect("changed", self.on_manual_entry_changed)
         
         # Empaquetar el nuevo bloque en la caja principal
         main_box.append(manual_box)
